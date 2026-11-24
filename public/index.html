@@ -1191,11 +1191,13 @@ Simplicity scales.</textarea>
             <span>Post ${i}/${total}</span>
             <div style="display:flex; gap:0.5rem; align-items:center;">
               <span class="chip good">${postContent.length} chars</span>
-              <button class="btn-sm" onclick="copyText(${JSON.stringify(postContent)})">Copy</button>
+              <button type="button" class="btn-sm copy-split-btn">Copy</button>
             </div>
           </div>
-          <div class="sim-content">${postContent}</div>
+          <div class="sim-content"></div>
         `;
+        card.querySelector('.sim-content').textContent = postContent;
+        card.querySelector('.copy-split-btn').addEventListener('click', () => copyText(postContent));
         container.appendChild(card);
       });
     }
@@ -1259,10 +1261,12 @@ Simplicity scales.</textarea>
         card.innerHTML = `
           <div class="sim-header">
             <span style="font-size:0.75rem; text-transform:uppercase; color:#8ab4f8; font-weight:700;">${recipe.framework}</span>
-            <button class="btn-sm" onclick="copyText(${JSON.stringify(text)})">Copy Hook</button>
+            <button type="button" class="btn-sm copy-hook-btn">Copy Hook</button>
           </div>
-          <div class="sim-content" style="font-size:0.95rem; line-height:1.5;">${text}</div>
+          <div class="sim-content" style="font-size:0.95rem; line-height:1.5;"></div>
         `;
+        card.querySelector('.sim-content').textContent = text;
+        card.querySelector('.copy-hook-btn').addEventListener('click', () => copyText(text));
         container.appendChild(card);
       });
       showToast('Generated 10 high-converting viral hooks!');
