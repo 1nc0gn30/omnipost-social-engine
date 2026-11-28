@@ -868,7 +868,7 @@ class OmnipostRequestHandler(http.server.BaseHTTPRequestHandler):
             "img-src 'self' data: blob:; "
             "font-src 'self' data:; "
             "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
-            "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000; "
+            "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000 http://127.0.0.1:* http://localhost:*; "
             "base-uri 'self'; "
             "object-src 'none'",
         )
