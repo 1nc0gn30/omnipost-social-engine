@@ -153,7 +153,7 @@ class TestStudioServerEndpoints:
         req = urllib.request.Request(f"{running_server.url}/api/health", method="OPTIONS")
         with urllib.request.urlopen(req) as resp:
             assert resp.status == 204
-            assert resp.headers.get("Access-Control-Allow-Origin") == "*"
+            assert resp.headers.get("Access-Control-Allow-Origin") == "http://127.0.0.1"
 
     def test_invalid_json_payload_returns_400(self, running_server):
         req = urllib.request.Request(
@@ -287,4 +287,82 @@ class TestStudioServerEndpoints:
             data = json.loads(resp.read().decode("utf-8"))
             assert "<!DOCTYPE html>" in data["html"]
             assert "Welcome Page" in data["html"]
+
+
+class TestLoopbackGuards:
+    """DNS-rebinding, origin, body-cap, and header regression tests (audit #065)."""
+
+    @staticmethod
+    def _raw(host, port, method, path, body=None, extra_headers=None):
+        import http.client as _httpc
+        conn = _httpc.HTTPConnection(host, port, timeout=10)
+        headers = {"Host": f"{host}:{port}", "Connection": "close"}
+        if extra_headers:
+            headers.update(extra_headers)
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+
+    @staticmethod
+    def _spoofed(port, method, path, host, body=None, extra_headers=None):
+        import http.client as _httpc
+        conn = _httpc.HTTPConnection("127.0.0.1", port, timeout=10)
+        headers = {"Host": host, "Connection": "close"}
+        if extra_headers:
+            headers.update(extra_headers)
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+
+    def test_evil_host_rejected(self, running_server):
+        status, _, _ = self._spoofed(running_server.port, "GET", "/api/health", "evil.example.invalid")
+        assert status == 403
+        status, _, _ = self._spoofed(
+            running_server.port, "POST", "/api/format", "evil.example.invalid",
+            body=b"{}", extra_headers={"Content-Type": "application/json"},
+        )
+        assert status == 403
+
+    def test_evil_origin_post_rejected(self, running_server):
+        status, _, _ = self._raw(
+            "127.0.0.1", running_server.port, "POST", "/api/format",
+            body=b'{"text": "hi"}',
+            extra_headers={"Content-Type": "application/json", "Origin": "https://evil.example.invalid"},
+        )
+        assert status == 403
+
+    def test_security_headers_and_banner(self, running_server):
+        import urllib.request as _u
+        with _u.urlopen(f"{running_server.url}/api/health") as resp:
+            assert resp.status == 200
+            assert resp.headers.get("X-Frame-Options") is None
+            assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+            assert "strict-origin" in (resp.headers.get("Referrer-Policy") or "")
+            csp = resp.headers.get("Content-Security-Policy") or ""
+            assert "frame-ancestors" in csp and "http://127.0.0.1:3000" in csp
+            assert resp.headers.get("Server", "").startswith("OmniPost")
+            assert "Python" not in resp.headers.get("Server", "")
+
+    def test_body_cap_and_bad_length(self, running_server):
+        big = b"x" * (1_048_576 + 8)
+        status, _, _ = self._raw(
+            "127.0.0.1", running_server.port, "POST", "/api/format",
+            body=big, extra_headers={"Content-Type": "application/json"},
+        )
+        assert status == 413
+
+    def test_invalid_count_param_rejected(self, running_server):
+        import urllib.request as _u
+        import urllib.error as _e
+        req = _u.Request(f"{running_server.url}/api/hooks?topic=t&count=notanint")
+        try:
+            with _u.urlopen(req) as resp:
+                status = resp.status
+        except _e.HTTPError as he:
+            status = he.code
+        assert status == 400
 

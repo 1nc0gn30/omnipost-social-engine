@@ -791,19 +791,117 @@ What is your favorite stdlib trick? Drop it below 👇</textarea>
 """
 
 
+_MAX_BODY_BYTES = 1_048_576  # 1 MiB cap on JSON request bodies.
+_TRUSTED_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+class _BadRequest(Exception):
+    """Malformed request (bad Content-Length or JSON body) → HTTP 400."""
+
+
+class _BodyTooLarge(Exception):
+    """Oversized request body → HTTP 413."""
+
+
+def _is_trusted_host(value: Any) -> bool:
+    """True only for loopback Host headers (DNS-rebinding guard)."""
+    if not value:
+        return False
+    host = str(value).split("@")[-1].split(",")[0].strip()
+    if host.startswith("["):
+        hostname = host[1:].split("]")[0]
+    else:
+        hostname = host.split(":")[0].strip().lower()
+    return hostname in _TRUSTED_HOSTS
+
+
+def _is_local_origin(origin: Any) -> bool:
+    """True for missing Origin or a localhost http(s) origin."""
+    if not origin:
+        return True
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(origin)
+    except Exception:
+        return False
+    return u.scheme in ("http", "https") and (u.hostname or "") in _TRUSTED_HOSTS
+
+
+def _cors_origin(handler: Any) -> str:
+    """Echo the Origin only when it is local; never '*'."""
+    origin = handler.headers.get("Origin", "")
+    return origin if origin and _is_local_origin(origin) else "http://127.0.0.1"
+
+
 class OmnipostRequestHandler(http.server.BaseHTTPRequestHandler):
     """HTTP Request Handler for Omnipost UI Studio & REST APIs."""
+
+    server_version = "OmniPost"
+    sys_version = ""
 
     def log_message(self, format: str, *args: Any) -> None:
         """Quiet logging during tests unless DEBUG is set."""
         if os.environ.get("OMNIPOST_DEBUG"):
             super().log_message(format, *args)
 
+    def _deny_non_loopback_host(self) -> bool:
+        """Reject DNS-rebinding style Host headers with 403. True when denied."""
+        if not _is_trusted_host(self.headers.get("Host", "")):
+            self._send_json({"error": "Forbidden: non-loopback Host header"}, status=403)
+            return True
+        return False
+
+    def _send_security_headers(self) -> None:
+        """Loopback-hardened security headers on every response.
+
+        No X-Frame-Options on purpose: it cannot express an allowlist and
+        SAMEORIGIN would break the first-party Studio embed on :3000. The
+        CSP frame-ancestors allowlist below is the enforced framing policy.
+        """
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; "
+            "font-src 'self' data:; "
+            "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
+            "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000; "
+            "base-uri 'self'; "
+            "object-src 'none'",
+        )
+
     def _send_cors_headers(self) -> None:
-        """Send standard Cross-Origin Resource Sharing headers."""
-        self.send_header("Access-Control-Allow-Origin", "*")
+        """Send Cross-Origin Resource Sharing headers (trusted loopback echo only)."""
+        self.send_header("Access-Control-Allow-Origin", _cors_origin(self))
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+
+    def end_headers(self) -> None:
+        self._send_security_headers()
+        super().end_headers()
+
+    def _read_json_body(self) -> Dict[str, Any]:
+        """Read and parse JSON request body (1 MiB cap; errors raise)."""
+        raw_len = (self.headers.get("Content-Length", "0") or "0").split(",")[0].strip()
+        try:
+            content_len = int(raw_len) if raw_len else 0
+        except ValueError:
+            raise _BadRequest("Invalid Content-Length")
+        if content_len < 0:
+            raise _BadRequest("Invalid Content-Length")
+        if content_len > _MAX_BODY_BYTES:
+            raise _BodyTooLarge("Payload Too Large")
+        if content_len == 0:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(content_len).decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as e:
+            raise _BadRequest(f"Invalid JSON payload: {e}")
+        return data if isinstance(data, dict) else {}
 
     def _send_json(self, data: Any, status: int = 200) -> None:
         """Send JSON response with CORS headers."""
@@ -821,12 +919,16 @@ class OmnipostRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:
         """Handle CORS pre-flight requests."""
+        if self._deny_non_loopback_host():
+            return
         self.send_response(204)
         self._send_cors_headers()
         self.end_headers()
 
     def do_GET(self) -> None:
         """Handle GET requests for static files and REST endpoints."""
+        if self._deny_non_loopback_host():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
         if not path:
@@ -834,11 +936,12 @@ class OmnipostRequestHandler(http.server.BaseHTTPRequestHandler):
 
         # API Endpoints
         if path in ("/health", "/api/health"):
+            import datetime as _datetime
             self._send_json({
                 "status": "ok",
                 "service": "omnipost-studio",
                 "version": "1.0.0",
-                "timestamp": sys.version,
+                "timestamp": _datetime.datetime.now(_datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             })
             return
 
@@ -859,7 +962,12 @@ class OmnipostRequestHandler(http.server.BaseHTTPRequestHandler):
             topic = query.get("topic", ["Social Media Automation"])[0]
             niche = query.get("niche", ["tech"])[0]
             framework = query.get("framework", ["all"])[0]
-            count = int(query.get("count", [10])[0])
+            try:
+                count = int(query.get("count", [10])[0])
+            except (ValueError, TypeError):
+                self._send_error_json("Invalid count parameter", 400)
+                return
+            count = min(max(count, 1), 100)
             hooks = generate_hooks_engine(topic=topic, niche=niche, framework=framework, count=count)
             self._send_json(hooks)
             return
@@ -878,17 +986,22 @@ class OmnipostRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """Handle POST REST API requests."""
+        if self._deny_non_loopback_host():
+            return
+        if not _is_local_origin(self.headers.get("Origin")):
+            self._send_error_json("Forbidden: untrusted Origin header", 403)
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
 
-        # Read JSON body
-        content_length = int(self.headers.get("Content-Length", 0))
-        body_bytes = self.rfile.read(content_length) if content_length > 0 else b"{}"
-
+        # Read JSON body (1 MiB cap; errors raise)
         try:
-            payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
-        except json.JSONDecodeError as e:
-            self._send_error_json(f"Invalid JSON payload: {str(e)}", 400)
+            payload = self._read_json_body()
+        except _BodyTooLarge as e:
+            self._send_error_json(str(e), 413)
+            return
+        except _BadRequest as e:
+            self._send_error_json(str(e), 400)
             return
 
         if path == "/api/format":
