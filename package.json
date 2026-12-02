@@ -1,6 +1,6 @@
 {
   "name": "omnipost-social-engine",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Multi-Platform Social Content Engine, Thread Splitter, UTM Builder & MCP Social Hub — Desktop & Web Workstation",
   "main": "electron/main.cjs",
   "homepage": "https://omnipost.nullai.tech",

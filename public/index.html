@@ -692,7 +692,7 @@
         <div class="dot-green"></div>
       </div>
       <div class="brand-title">Omnipost Studio</div>
-      <div class="brand-badge">v2.5 SOVEREIGN</div>
+      <div class="brand-badge">v2.6 SOVEREIGN</div>
     </div>
     <div class="header-status">
       <div class="virality-dial">
@@ -720,7 +720,7 @@
     <div id="tab-composer" class="tab-content active">
       <div class="two-col">
         <div class="card">
-          <div class="card-title">Live Social Copywriter</div>
+          <div class="card-title">Live Social Copywriter <button type="button" id="copy-compose-link" class="btn-sm" aria-label="Copy shareable compose link" style="margin-left:8px">⧉ Copy compose link</button></div>
           <div>
             <label>Unicode Typography Style</label>
             <select id="fmt-style" onchange="runFormat()">
@@ -1398,12 +1398,73 @@ Simplicity scales.</textarea>
       setTimeout(() => { t.style.display = 'none'; }, 2200);
     }
 
+    // Shareable compose links (?tab=&style=&text=&tags=, v2.6.0). Prefill only.
+    const COMPOSE_TABS = ['composer', 'splitter', 'hooks', 'agent'];
+    const COMPOSE_STYLES = ['normal', 'bold', 'italic', 'bold_italic', 'monospace', 'underline', 'strikethrough'];
+    function applyComposeFromURL() {
+      if (window.__composeConsumed) return;
+      window.__composeConsumed = true;
+      let params;
+      try { params = new URLSearchParams(window.location.search || ''); } catch (e) { return; }
+      if (!params || [...params.keys()].length === 0) return;
+      const tab = params.get('tab');
+      if (tab && COMPOSE_TABS.includes(tab)) switchTab(tab);
+      if (params.has('style')) {
+        const st = params.get('style');
+        if (st && COMPOSE_STYLES.includes(st)) document.getElementById('fmt-style').value = st;
+      }
+      if (params.has('text')) document.getElementById('fmt-text').value = String(params.get('text') || '').slice(0, 2000);
+      if (params.has('tags')) document.getElementById('fmt-tags').value = String(params.get('tags') || '').slice(0, 200);
+      runFormat();
+    }
+    function buildComposeLink() {
+      const params = new URLSearchParams();
+      const activeTab = document.querySelector('.tab-content.active');
+      if (activeTab && activeTab.id) params.set('tab', activeTab.id.replace(/^tab-/, '').slice(0, 16));
+      params.set('style', String(document.getElementById('fmt-style').value || 'normal').slice(0, 16));
+      const txt = document.getElementById('fmt-text').value || '';
+      if (txt) params.set('text', txt.slice(0, 2000));
+      const tags = document.getElementById('fmt-tags').value || '';
+      if (tags) params.set('tags', tags.slice(0, 200));
+      return window.location.origin + window.location.pathname + '?' + params.toString();
+    }
+    function copyComposeLink(btn) {
+      const link = buildComposeLink();
+      const done = () => {
+        if (!btn) return;
+        const orig = btn.textContent;
+        btn.textContent = '✓ Compose link copied';
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(done).catch(() => fallbackCopyComposeLink(link, done));
+      } else {
+        fallbackCopyComposeLink(link, done);
+      }
+    }
+    function fallbackCopyComposeLink(link, done) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'absolute';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (e) { /* clipboard unavailable; link still built */ }
+      if (done) done();
+    }
     window.addEventListener('DOMContentLoaded', () => {
       initOpenAccessState();
       runFormat();
       runSplit();
       runHooks();
       loadMcpConfig();
+      applyComposeFromURL();
+      const cc = document.getElementById('copy-compose-link');
+      if (cc) cc.addEventListener('click', () => copyComposeLink(cc));
     });
   </script>
   
