@@ -27,6 +27,8 @@ Open `http://127.0.0.1:8091`. After `python3 -m pip install -e .`, the same endp
 
 ## Architecture
 
+Includes a local loopback **Google Material 3** web workbench and CLI.
+
 ```mermaid
 flowchart LR
     CLI[omnipost CLI<br/>src/omnipost_social_engine/cli.py] --> F[formatter / thread_splitter]
